@@ -1,38 +1,38 @@
-use nih_plug::{prelude::*, util::db_to_gain};
+// use nih_plug::{prelude::*, util::db_to_gain};
+use nih_plug::prelude::*;
 use std::sync::Arc;
 
 struct Pressure6GUI {
-    params: Arc<GainParams>,
+    params: Arc<CompParams>,
 }
 
 #[derive(Params)]
-struct GainParams {
-    #[id = "gain"]
-    pub gain: FloatParam,
+struct CompParams {
+    #[id = "threshold"]
+    pub threshold: FloatParam,
+    #[id = "mix"]
+    pub mix: FloatParam,
 }
 
 impl Default for Pressure6GUI {
     fn default() -> Self {
         Self {
-            params: Arc::new(GainParams::default()),
+            params: Arc::new(CompParams::default()),
         }
     }
 }
 
-impl Default for GainParams {
+impl Default for CompParams {
     fn default() -> Self {
         Self {
-            gain: FloatParam::new(
-                "Gain",
-                0.0,
-                FloatRange::Linear {
-                    min: -10.0,
-                    max: 10.0,
-                },
-            )
-            .with_step_size(0.1)
-            .with_smoother(SmoothingStyle::Exponential(50.0))
-            .with_unit(" dB"),
+            threshold: FloatParam::new("Threshold", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_step_size(0.01)
+                .with_smoother(SmoothingStyle::Linear(10.0))
+                .with_unit(" compression"),
+            mix: FloatParam::new("Wet/Dry", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_step_size(0.01)
+                .with_smoother(SmoothingStyle::Linear(10.0))
+                .with_unit(" mix"),
         }
     }
 }
@@ -41,7 +41,7 @@ impl Plugin for Pressure6GUI {
     const NAME: &'static str = "Pressure6GUI";
     const VENDOR: &'static str = "Ubercomplicated";
     const URL: &'static str = "https://example.com/";
-    const EMAIL: &'static str = "rosinski@duck.com";
+    const EMAIL: &'static str = "example@example.com";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
@@ -61,6 +61,7 @@ impl Plugin for Pressure6GUI {
 
     const MIDI_INPUT: MidiConfig = MidiConfig::None;
     const MIDI_OUTPUT: MidiConfig = MidiConfig::None;
+    // is this ↓ right?
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
     const HARD_REALTIME_ONLY: bool = false;
 
@@ -71,6 +72,7 @@ impl Plugin for Pressure6GUI {
         self.params.clone()
     }
 
+    // ??
     fn initialize(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
@@ -80,18 +82,20 @@ impl Plugin for Pressure6GUI {
         true
     }
 
+    // ??
     fn process(
         &mut self,
         buffer: &mut Buffer,
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        // just gain for now
         for channel_samples in buffer.iter_samples() {
-            let gain = self.params.gain.smoothed.next();
-            let gain = db_to_gain(gain);
+            let threshold = self.params.threshold.smoothed.next();
+            let mix = self.params.mix.smoothed.next();
 
             for sample in channel_samples {
-                *sample *= gain;
+                *sample *= threshold * (mix / 100.0);
             }
         }
 
@@ -107,8 +111,8 @@ impl ClapPlugin for Pressure6GUI {
     const CLAP_ID: &'static str = "example.com";
     const CLAP_DESCRIPTION: Option<&'static str> =
         Some("The Airwindows “Pressure6” plugin in Rust.");
-    const CLAP_MANUAL_URL: Option<&'static str> = None;
-    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_MANUAL_URL: Option<&'static str> = Some("https://www.airwindows.com/pressure6/");
+    const CLAP_SUPPORT_URL: Option<&'static str> = Some("https://www.airwindows.com/pressure6/");
     const CLAP_FEATURES: &'static [ClapFeature] = &[
         ClapFeature::AudioEffect,
         ClapFeature::Stereo,
