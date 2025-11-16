@@ -1,7 +1,7 @@
 use nih_plug::{prelude::*, util::db_to_gain};
 use std::sync::Arc;
 
-struct MyPlugin {
+struct Pressure6GUI {
     params: Arc<GainParams>,
 }
 
@@ -11,7 +11,7 @@ struct GainParams {
     pub gain: FloatParam,
 }
 
-impl Default for MyPlugin {
+impl Default for Pressure6GUI {
     fn default() -> Self {
         Self {
             params: Arc::new(GainParams::default()),
@@ -31,14 +31,14 @@ impl Default for GainParams {
                 },
             )
             .with_step_size(0.1)
-            .with_smoother(SmoothingStyle::Linear(50.0))
+            .with_smoother(SmoothingStyle::Exponential(50.0))
             .with_unit(" dB"),
         }
     }
 }
 
-impl Plugin for MyPlugin {
-    const NAME: &'static str = "My Plugin";
+impl Plugin for Pressure6GUI {
+    const NAME: &'static str = "Pressure6GUI";
     const VENDOR: &'static str = "Ubercomplicated";
     const URL: &'static str = "https://example.com/";
     const EMAIL: &'static str = "rosinski@duck.com";
@@ -103,9 +103,10 @@ impl Plugin for MyPlugin {
     fn deactivate(&mut self) {}
 }
 
-impl ClapPlugin for MyPlugin {
+impl ClapPlugin for Pressure6GUI {
     const CLAP_ID: &'static str = "example.com";
-    const CLAP_DESCRIPTION: Option<&'static str> = Some("An example plugin.");
+    const CLAP_DESCRIPTION: Option<&'static str> =
+        Some("The Airwindows “Pressure6” plugin in Rust.");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[
@@ -113,7 +114,10 @@ impl ClapPlugin for MyPlugin {
         ClapFeature::Stereo,
         ClapFeature::Mono,
         ClapFeature::Utility,
+        ClapFeature::Compressor,
+        ClapFeature::Mixing,
+        ClapFeature::Mastering,
     ];
 }
 
-nih_export_clap!(MyPlugin);
+nih_export_clap!(Pressure6GUI);
