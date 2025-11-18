@@ -5,11 +5,38 @@ use nih_plug::prelude::*;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+use nih_plug_egui::{
+    EguiState, create_egui_editor,
+    egui::{self, Vec2},
+    resizable_window::ResizableWindow,
+    widgets,
+};
+
 const DEFAULT_COMPRES: f32 = 0.00;
 const DEFAULT_MIX: f32 = 1.00;
+const PEAK_METER_DECAY_MS: f64 = 300.0;
+
+struct Pressure6GUI {
+    params: Arc<CompParams>,
+
+    // persistent state
+    mu_comp: f64, // derived compression multiplier (0..1)
+    mu_spd: f64,  // speed / responsiveness control
+
+    // sample-rate dependent scaling
+    overall_scale: f64,
+
+    peak_meter_decay_weight: f32,
+    dry_peak_meter: Arc<AtomicF32>,
+    wet_peak_meter: Arc<AtomicF32>,
+    comp_meter: Arc<AtomicF32>,
+}
 
 #[derive(Params)]
 struct CompParams {
+    #[persist = "editor-state"]
+    editor_state: Arc<EguiState>,
+
     #[id = "compres"]
     pub compres: FloatParam,
 
@@ -17,9 +44,29 @@ struct CompParams {
     pub mix: FloatParam,
 }
 
+impl Default for Pressure6GUI {
+    fn default() -> Self {
+        Self {
+            params: Arc::new(CompParams::default()),
+
+            mu_comp: 1.0,
+            mu_spd: 100.0,
+
+            overall_scale: 1.0,
+
+            peak_meter_decay_weight: 1.0,
+            wet_peak_meter: Arc::new(AtomicF32::new(util::MINUS_INFINITY_DB)),
+            dry_peak_meter: Arc::new(AtomicF32::new(util::MINUS_INFINITY_DB)),
+            comp_meter: Arc::new(AtomicF32::new(0.0)),
+        }
+    }
+}
+
 impl Default for CompParams {
     fn default() -> Self {
         Self {
+            editor_state: EguiState::from_size(400, 300),
+
             compres: FloatParam::new(
                 "Compres",
                 DEFAULT_COMPRES,
@@ -35,30 +82,6 @@ impl Default for CompParams {
             )
             .with_step_size(0.01)
             .with_smoother(SmoothingStyle::Linear(5.0)),
-        }
-    }
-}
-
-struct Pressure6GUI {
-    params: Arc<CompParams>,
-
-    // persistent state
-    mu_comp: f64, // derived compression multiplier (0..1)
-    mu_spd: f64,  // speed / responsiveness control
-
-    // sample-rate dependent scaling
-    overall_scale: f64,
-}
-
-impl Default for Pressure6GUI {
-    fn default() -> Self {
-        Self {
-            params: Arc::new(CompParams::default()),
-
-            mu_comp: 1.0,
-            mu_spd: 100.0,
-
-            overall_scale: 1.0,
         }
     }
 }
@@ -111,6 +134,10 @@ impl Plugin for Pressure6GUI {
         self.mu_comp = 1.0;
         self.mu_spd = 100.0;
 
+        self.peak_meter_decay_weight = 0.25_f64
+            .powf((buffer_config.sample_rate as f64 * PEAK_METER_DECAY_MS / 1000.0).recip())
+            as f32;
+
         true
     }
 
@@ -118,6 +145,80 @@ impl Plugin for Pressure6GUI {
         // reset persistent state
         self.mu_comp = 1.0;
         self.mu_spd = 100.0;
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        let params = self.params.clone();
+        let dry_peak_meter = self.dry_peak_meter.clone();
+        let wet_peak_meter = self.wet_peak_meter.clone();
+        let comp_meter = self.comp_meter.clone();
+        let egui_state = params.editor_state.clone();
+
+        create_egui_editor(
+            self.params.editor_state.clone(),
+            (),
+            |_, _| {},
+            move |egui_ctx, setter, _state| {
+                ResizableWindow::new("res-wind")
+                    .min_size(Vec2::new(128.0, 128.0))
+                    .show(egui_ctx, egui_state.as_ref(), |ui| {
+                        ui.label("Compression");
+                        ui.add(widgets::ParamSlider::for_param(&params.compres, setter));
+
+                        ui.label("Dry/Wet");
+                        ui.add(widgets::ParamSlider::for_param(&params.mix, setter));
+
+                        // START dry peak meter
+                        let peak_meter = util::gain_to_db(
+                            dry_peak_meter.load(std::sync::atomic::Ordering::Relaxed),
+                        );
+                        let peak_meter_text = if peak_meter > util::MINUS_INFINITY_DB {
+                            format!("{peak_meter:.1} dBFS")
+                        } else {
+                            String::from("-inf dBFS")
+                        };
+
+                        let peak_meter_normalized = (peak_meter + 60.0) / 60.0;
+                        ui.allocate_space(egui::Vec2::splat(2.0));
+                        ui.add(
+                            egui::widgets::ProgressBar::new(peak_meter_normalized)
+                                .text(peak_meter_text),
+                        );
+                        // END dry peak meter
+
+                        // START wet peak meter
+                        let peak_meter = util::gain_to_db(
+                            wet_peak_meter.load(std::sync::atomic::Ordering::Relaxed),
+                        );
+                        let peak_meter_text = if peak_meter > util::MINUS_INFINITY_DB {
+                            format!("{peak_meter:.1} dBFS")
+                        } else {
+                            String::from("-inf dBFS")
+                        };
+
+                        let peak_meter_normalized = (peak_meter + 60.0) / 60.0;
+                        ui.allocate_space(egui::Vec2::splat(2.0));
+                        ui.add(
+                            egui::widgets::ProgressBar::new(peak_meter_normalized)
+                                .text(peak_meter_text),
+                        );
+                        // END wet peak meter
+
+                        // START compession meter
+                        let peak_meter =
+                            util::gain_to_db(comp_meter.load(std::sync::atomic::Ordering::Relaxed));
+                        let peak_meter_text = format!("{peak_meter:.1} dBFS");
+
+                        let peak_meter_normalized = (peak_meter + 60.0) / 60.0;
+                        ui.allocate_space(egui::Vec2::splat(2.0));
+                        ui.add(
+                            egui::widgets::ProgressBar::new(peak_meter_normalized)
+                                .text(peak_meter_text),
+                        );
+                        // END compression meter
+                    });
+            },
+        )
     }
 
     fn process(
@@ -179,6 +280,8 @@ impl Plugin for Pressure6GUI {
 
             nih_log!("==> mu_comp: {applied_mu_comp}.");
 
+            let mut new_peak: f32 = 0.0;
+
             // update both L and R
             for sample in channels {
                 // apply stereo-linked gain.
@@ -191,11 +294,59 @@ impl Plugin for Pressure6GUI {
 
                 // final wet/dry mix (using same dry handling as original code)
                 *sample = ((s * dry_mult) + (wet * wet_mult)) as f32;
+
+                if *sample > new_peak {
+                    new_peak = *sample;
+                }
             }
 
             self.mu_spd = (((self.mu_spd * (self.mu_spd - 1.0)) + (input_sample.abs() * adj_spd))
                 / self.mu_spd)
                 .clamp(adj_spd, adj_spd * 2.0);
+
+            if self.params.editor_state.is_open() {
+                let amplitude = env.abs() as f32;
+                let current_peak_meter = self
+                    .dry_peak_meter
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let new_peak_meter = if amplitude > current_peak_meter {
+                    amplitude
+                } else {
+                    current_peak_meter * self.peak_meter_decay_weight
+                        + amplitude * (1.0 - self.peak_meter_decay_weight)
+                };
+
+                self.dry_peak_meter
+                    .store(new_peak_meter, std::sync::atomic::Ordering::Relaxed);
+
+                // wet
+                let amplitude = new_peak;
+                let current_peak_meter = self
+                    .wet_peak_meter
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let new_peak_meter = if amplitude > current_peak_meter {
+                    amplitude
+                } else {
+                    current_peak_meter * self.peak_meter_decay_weight
+                        + amplitude * (1.0 - self.peak_meter_decay_weight)
+                };
+
+                self.wet_peak_meter
+                    .store(new_peak_meter, std::sync::atomic::Ordering::Relaxed);
+
+                // comp
+                let comp = applied_mu_comp as f32;
+                let current_meter = self.comp_meter.load(std::sync::atomic::Ordering::Relaxed);
+                let new_meter = if comp > current_meter {
+                    comp
+                } else {
+                    current_meter * self.peak_meter_decay_weight
+                        + comp * (1.0 - self.peak_meter_decay_weight)
+                };
+
+                self.comp_meter
+                    .store(new_meter, std::sync::atomic::Ordering::Relaxed)
+            }
         }
 
         ProcessStatus::Normal
